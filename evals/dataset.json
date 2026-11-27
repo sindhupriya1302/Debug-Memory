@@ -1,0 +1,272 @@
+[
+  {
+    "id": "py-01",
+    "runtime": "python",
+    "error_type": "ModuleNotFoundError",
+    "raw_trace": "Traceback (most recent call last):\n  File \"/Users/dev/project/main.py\", line 4, in <module>\n    import requests\nModuleNotFoundError: No module named 'requests'",
+    "command": "python main.py",
+    "expected_tool": "search_past_incidents",
+    "expected_root_cause_keyword": "requests"
+  },
+  {
+    "id": "py-02",
+    "runtime": "python",
+    "error_type": "ModuleNotFoundError",
+    "raw_trace": "Traceback (most recent call last):\n  File \"/home/user/app/api.py\", line 12, in <module>\n    import pydantic\nModuleNotFoundError: No module named 'pydantic'",
+    "command": "python api.py",
+    "expected_tool": "search_past_incidents",
+    "expected_root_cause_keyword": "pydantic"
+  },
+  {
+    "id": "py-03",
+    "runtime": "python",
+    "error_type": "SyntaxError",
+    "raw_trace": "  File \"script.py\", line 15\n    def compute(x, y\n                   ^\nSyntaxError: '(' was never closed",
+    "command": "python script.py",
+    "expected_tool": "inspect_git_diff",
+    "expected_root_cause_keyword": "Syntax"
+  },
+  {
+    "id": "py-04",
+    "runtime": "python",
+    "error_type": "OperationalError",
+    "raw_trace": "psycopg2.OperationalError: could not connect to server: Connection refused\n\tIs the server running on host \"localhost\" (127.0.0.1) and accepting\n\tTCP/IP connections on port 5432?",
+    "command": "python manage.py runserver",
+    "expected_tool": "lookup_docs_or_error_code",
+    "expected_root_cause_keyword": "Database"
+  },
+  {
+    "id": "py-05",
+    "runtime": "python",
+    "error_type": "ImportError",
+    "raw_trace": "ImportError: cannot import name 'BaseSettings' from 'pydantic' (/home/dev/.venv/lib/python3.12/site-packages/pydantic/__init__.py)",
+    "command": "pytest tests/",
+    "expected_tool": "lookup_docs_or_error_code",
+    "expected_root_cause_keyword": "pydantic"
+  },
+  {
+    "id": "py-06",
+    "runtime": "python",
+    "error_type": "ModuleNotFoundError",
+    "raw_trace": "Traceback (most recent call last):\n  File \"run.py\", line 2, in <module>\n    import fastapi\nModuleNotFoundError: No module named 'fastapi'",
+    "command": "python run.py",
+    "expected_tool": "search_past_incidents",
+    "expected_root_cause_keyword": "fastapi"
+  },
+  {
+    "id": "py-07",
+    "runtime": "python",
+    "error_type": "ZeroDivisionError",
+    "raw_trace": "ZeroDivisionError: division by zero in calculate_metric() at 0x7ffd9821 timestamp 2026-11-23 12:00:00",
+    "command": "python stats.py",
+    "expected_tool": "inspect_git_diff",
+    "expected_root_cause_keyword": "ZeroDivisionError"
+  },
+  {
+    "id": "py-08",
+    "runtime": "python",
+    "error_type": "KeyError",
+    "raw_trace": "KeyError: 'DATABASE_URL' in os.environ['DATABASE_URL']",
+    "command": "python config.py",
+    "expected_tool": "inspect_git_diff",
+    "expected_root_cause_keyword": "KeyError"
+  },
+  {
+    "id": "cpp-01",
+    "runtime": "cpp",
+    "error_type": "undefined reference",
+    "raw_trace": "/usr/bin/ld: /tmp/cc4Z1s.o: in function `main':\nmain.cpp:(.text+0x1a): undefined reference to `pthread_create'\ncollect2: error: ld returned 1 exit status",
+    "command": "g++ main.cpp -o main",
+    "expected_tool": "lookup_docs_or_error_code",
+    "expected_root_cause_keyword": "Linker"
+  },
+  {
+    "id": "cpp-02",
+    "runtime": "cpp",
+    "error_type": "fatal error",
+    "raw_trace": "main.cpp:2:10: fatal error: curl/curl.h: No such file or directory\n    2 | #include <curl/curl.h>\ncompilation terminated.",
+    "command": "g++ -c main.cpp",
+    "expected_tool": "lookup_docs_or_error_code",
+    "expected_root_cause_keyword": "fatal"
+  },
+  {
+    "id": "cpp-03",
+    "runtime": "cpp",
+    "error_type": "Segmentation fault",
+    "raw_trace": "Segmentation fault (core dumped) at 0x0000000000000000 in dereference_ptr()",
+    "command": "./app",
+    "expected_tool": "search_past_incidents",
+    "expected_root_cause_keyword": "Segmentation"
+  },
+  {
+    "id": "cpp-04",
+    "runtime": "cpp",
+    "error_type": "undefined reference",
+    "raw_trace": "/usr/bin/ld: cannot find -lboost_system: No such file or directory\ncollect2: error: ld returned 1 exit status",
+    "command": "make build",
+    "expected_tool": "lookup_docs_or_error_code",
+    "expected_root_cause_keyword": "Linker"
+  },
+  {
+    "id": "cpp-05",
+    "runtime": "cpp",
+    "error_type": "undefined reference",
+    "raw_trace": "undefined reference to `curl_easy_init' in /tmp/curl_test.o:0x7ffb12",
+    "command": "g++ curl_test.cpp",
+    "expected_tool": "lookup_docs_or_error_code",
+    "expected_root_cause_keyword": "Linker"
+  },
+  {
+    "id": "cpp-06",
+    "runtime": "cpp",
+    "error_type": "SIGSEGV",
+    "raw_trace": "Program received signal SIGSEGV, Segmentation fault. 0x00007ff819a3b000 in std::vector::operator[]",
+    "command": "./benchmark",
+    "expected_tool": "search_past_incidents",
+    "expected_root_cause_keyword": "SIGSEGV"
+  },
+  {
+    "id": "cpp-07",
+    "runtime": "cpp",
+    "error_type": "fatal error",
+    "raw_trace": "fatal error: nlohmann/json.hpp: No such file or directory",
+    "command": "clang++ main.cpp",
+    "expected_tool": "lookup_docs_or_error_code",
+    "expected_root_cause_keyword": "fatal"
+  },
+  {
+    "id": "docker-01",
+    "runtime": "docker",
+    "error_type": "PortConflictError",
+    "raw_trace": "Error response from daemon: driver failed programming external connectivity on endpoint web (0x12a):\nBind for 0.0.0.0:5432 failed: port is already allocated",
+    "command": "docker compose up -d",
+    "expected_tool": "lookup_docs_or_error_code",
+    "expected_root_cause_keyword": "Port"
+  },
+  {
+    "id": "docker-02",
+    "runtime": "docker",
+    "error_type": "PortConflictError",
+    "raw_trace": "docker: Error response from daemon: Ports are not available: exposing port TCP 0.0.0.0:8000 -> 0.0.0.0:0: listen tcp 0.0.0.0:8000: bind: address already in use.",
+    "command": "docker run -p 8000:8000 myapp",
+    "expected_tool": "lookup_docs_or_error_code",
+    "expected_root_cause_keyword": "Port"
+  },
+  {
+    "id": "docker-03",
+    "runtime": "docker",
+    "error_type": "DaemonConnectionError",
+    "raw_trace": "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?",
+    "command": "docker ps",
+    "expected_tool": "lookup_docs_or_error_code",
+    "expected_root_cause_keyword": "docker"
+  },
+  {
+    "id": "docker-04",
+    "runtime": "docker",
+    "error_type": "ImageNotFound",
+    "raw_trace": "Error response from daemon: pull access denied for postgres_custom, repository does not exist or may require 'docker login'",
+    "command": "docker compose up",
+    "expected_tool": "search_past_incidents",
+    "expected_root_cause_keyword": "ImageNotFound"
+  },
+  {
+    "id": "docker-05",
+    "runtime": "docker",
+    "error_type": "ContainerExited",
+    "raw_trace": "Container api-1 exited with code 137 (OOMKilled)",
+    "command": "docker compose up",
+    "expected_tool": "search_past_incidents",
+    "expected_root_cause_keyword": "ContainerExited"
+  },
+  {
+    "id": "docker-06",
+    "runtime": "docker",
+    "error_type": "VolumeMountError",
+    "raw_trace": "Error response from daemon: invalid mount config for type \"bind\": bind source path does not exist: /app/data",
+    "command": "docker run -v /app/data:/data redis",
+    "expected_tool": "inspect_git_diff",
+    "expected_root_cause_keyword": "VolumeMountError"
+  },
+  {
+    "id": "docker-07",
+    "runtime": "docker",
+    "error_type": "PortConflictError",
+    "raw_trace": "Bind for 0.0.0.0:6379 failed: port is already allocated",
+    "command": "docker run -p 6379:6379 redis:alpine",
+    "expected_tool": "lookup_docs_or_error_code",
+    "expected_root_cause_keyword": "Port"
+  },
+  {
+    "id": "sql-01",
+    "runtime": "sql",
+    "error_type": "UndefinedTable",
+    "raw_trace": "psycopg2.errors.UndefinedTable: relation \"users_v2\" does not exist\nLINE 1: SELECT * FROM users_v2 WHERE id = 1;",
+    "command": "python manage.py test",
+    "expected_tool": "lookup_docs_or_error_code",
+    "expected_root_cause_keyword": "UndefinedTable"
+  },
+  {
+    "id": "sql-02",
+    "runtime": "sql",
+    "error_type": "UniqueViolation",
+    "raw_trace": "asyncpg.exceptions.UniqueViolationError: duplicate key value violates unique constraint \"uq_environment\"\nDETAIL: Key (os_name, runtime_name, runtime_version)=(Linux, python, 3.12) already exists.",
+    "command": "pytest backend/tests",
+    "expected_tool": "lookup_docs_or_error_code",
+    "expected_root_cause_keyword": "UniqueViolation"
+  },
+  {
+    "id": "sql-03",
+    "runtime": "sql",
+    "error_type": "UndefinedColumn",
+    "raw_trace": "sqlalchemy.exc.ProgrammingError: (asyncpg.exceptions.UndefinedColumnError) column \"created_date\" does not exist",
+    "command": "alembic upgrade head",
+    "expected_tool": "inspect_git_diff",
+    "expected_root_cause_keyword": "UndefinedColumn"
+  },
+  {
+    "id": "sql-04",
+    "runtime": "sql",
+    "error_type": "ForeignKeyViolation",
+    "raw_trace": "psycopg2.errors.ForeignKeyViolation: insert or update on table \"incidents\" violates foreign key constraint \"incidents_env_id_fkey\"",
+    "command": "python seed.py",
+    "expected_tool": "lookup_docs_or_error_code",
+    "expected_root_cause_keyword": "ForeignKeyViolation"
+  },
+  {
+    "id": "sql-05",
+    "runtime": "sql",
+    "error_type": "OperationalError",
+    "raw_trace": "could not connect to server: Connection refused\n\tIs the server running on host \"postgres\" (172.18.0.2) and accepting TCP/IP connections on port 5432?",
+    "command": "python db_connect.py",
+    "expected_tool": "lookup_docs_or_error_code",
+    "expected_root_cause_keyword": "Database"
+  },
+  {
+    "id": "sql-06",
+    "runtime": "sql",
+    "error_type": "InvalidTextRepresentation",
+    "raw_trace": "asyncpg.exceptions.DataError: invalid input syntax for type uuid: \"12345\"",
+    "command": "python query.py",
+    "expected_tool": "lookup_docs_or_error_code",
+    "expected_root_cause_keyword": "InvalidTextRepresentation"
+  },
+  {
+    "id": "sql-07",
+    "runtime": "sql",
+    "error_type": "UndefinedFunction",
+    "raw_trace": "asyncpg.exceptions.UndefinedFunctionError: function vector_cosine_ops does not exist\nHINT: No function matches the given name and argument types. You might need to add explicit type casts.",
+    "command": "python test_vector.py",
+    "expected_tool": "lookup_docs_or_error_code",
+    "expected_root_cause_keyword": "UndefinedFunction"
+  },
+  {
+    "id": "sql-08",
+    "runtime": "sql",
+    "error_type": "StringDataRightTruncation",
+    "raw_trace": "psycopg2.errors.StringDataRightTruncation: value too long for type character varying(50)",
+    "command": "python ingest.py",
+    "expected_tool": "lookup_docs_or_error_code",
+    "expected_root_cause_keyword": "StringDataRightTruncation"
+  }
+]
