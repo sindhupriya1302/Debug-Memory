@@ -6,7 +6,7 @@ class Settings(BaseSettings):
     API_V1_STR: str = "/api/v1"
     
     # Database
-    DATABASE_URL: str = "postgresql+asyncpg://debugmemory:debugmemory_password@localhost:5432/debugmemory_db"
+    DATABASE_URL: str = "sqlite+aiosqlite:///./debugmemory.db"
     
     # Redis
     REDIS_URL: str = "redis://localhost:6379/0"
@@ -14,10 +14,15 @@ class Settings(BaseSettings):
     # LLM Settings
     GEMINI_API_KEY: Optional[str] = None
     OPENAI_API_KEY: Optional[str] = None
+    LLM_PROVIDER: str = "openai"
+    LLM_MODEL: str = ""
+    LLM_TIMEOUT_SECONDS: float = 30.0
     
     # Thresholds
     CACHE_SIMILARITY_THRESHOLD: float = 0.96
     HYBRID_CONFIDENCE_THRESHOLD: float = 0.88
+    AUTO_CREATE_TABLES: bool = True
+    API_CORS_ORIGINS: str = "http://localhost:3000,http://127.0.0.1:3000"
     
     class Config:
         env_file = ".env"

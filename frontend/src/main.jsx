@@ -1,235 +1,104 @@
-import React, { useState, useEffect } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import ReactDOM from 'react-dom/client';
+import './style.css';
 
-function Dashboard() {
-  const [incidents, setIncidents] = useState([]);
-  const [filterRuntime, setFilterRuntime] = useState('all');
+const API = (import.meta.env.VITE_API_URL || '/api/v1').replace(/\/$/, '');
+const runtimes = ['all', 'python', 'node', 'cpp', 'docker', 'sql'];
 
-  // Demo fallback incidents if API not currently connected
-  const initialDemoIncidents = [
-    {
-      incident_id: "7f4c9a12-88ef-410a-b312-32a10e8211b4",
-      command: "python manage.py runserver",
-      exit_code: 1,
-      error_type: "ModuleNotFoundError",
-      os_name: "Linux (Ubuntu 22.04)",
-      runtime_name: "python",
-      runtime_version: "3.11.4",
-      created_at: "2026-11-23T23:40:00Z",
-      upvotes: 8,
-      is_verified: true,
-      latest_fix: {
-        root_cause: "Package 'psycopg2' is missing in the active virtual environment.",
-        confidence_score: 0.98,
-        shell_commands: ["pip install psycopg2-binary", "python manage.py migrate"],
-        code_changes: ["# requirements.txt\npsycopg2-binary>=2.9.9"],
-        verification_step: "python -c 'import psycopg2'"
-      }
-    },
-    {
-      incident_id: "c82b19f0-281a-4122-bc08-1f81014a90a2",
-      command: "g++ -o app main.cpp -lpthread",
-      exit_code: 1,
-      error_type: "undefined reference",
-      os_name: "Linux (Debian 12)",
-      runtime_name: "cpp",
-      runtime_version: "GCC 12.2.0",
-      created_at: "2026-11-23T23:45:00Z",
-      upvotes: 4,
-      is_verified: true,
-      latest_fix: {
-        root_cause: "Linker flag order issue: library -lpthread placed before object file instead of after.",
-        confidence_score: 0.94,
-        shell_commands: ["g++ main.cpp -o app -pthread"],
-        code_changes: ["// Use -pthread instead of -lpthread for both compile and link stages"],
-        verification_step: "./app"
-      }
-    },
-    {
-      incident_id: "d91a45c2-b341-4771-9f20-8199201a011a",
-      command: "docker compose up -d",
-      exit_code: 1,
-      error_type: "Bind for 0.0.0.0:5432 failed",
-      os_name: "Windows 11",
-      runtime_name: "docker",
-      runtime_version: "Docker Desktop 25.0",
-      created_at: "2026-11-23T23:50:00Z",
-      upvotes: 12,
-      is_verified: true,
-      latest_fix: {
-        root_cause: "Local host PostgreSQL instance already listening on port 5432.",
-        confidence_score: 0.96,
-        shell_commands: ["netstat -ano | findstr :5432", "taskkill /PID <PID> /F", "docker compose up -d"],
-        code_changes: ["# Map to alternate host port\nports:\n  - '5433:5432'"],
-        verification_step: "docker compose ps"
-      }
-    }
-  ];
-
-  const fetchIncidents = async () => {
-    try {
-      const url = filterRuntime === 'all' 
-        ? 'http://localhost:8000/api/v1/incidents' 
-        : `http://localhost:8000/api/v1/incidents?runtime=${filterRuntime}`;
-      const res = await fetch(url);
-      if (res.ok) {
-        const data = await res.json();
-        if (data.length > 0) {
-          setIncidents(data);
-          return;
-        }
-      }
-    } catch (e) {
-      // Use demo data
-    }
-    setIncidents(initialDemoIncidents.filter(i => filterRuntime === 'all' || i.runtime_name.toLowerCase() === filterRuntime.toLowerCase()));
-  };
-
-  useEffect(() => {
-    fetchIncidents();
-  }, [filterRuntime]);
-
-  const handleUpvote = async (fixId, incId) => {
-    try {
-      await fetch(`http://localhost:8000/api/v1/fixes/${fixId || incId}/upvote`, { method: 'POST' });
-    } catch (e) {}
-    setIncidents(prev => prev.map(inc => {
-      if (inc.incident_id === incId) {
-        return { ...inc, upvotes: inc.upvotes + 1, is_verified: true };
-      }
-      return inc;
-    }));
-  };
-
-  return (
-    <div className="max-w-7xl mx-auto px-4 py-8">
-      {/* Header */}
-      <div className="flex items-center justify-between pb-6 border-b border-slate-800">
-        <div>
-          <h1 className="text-3xl font-bold bg-gradient-to-r from-cyan-400 to-blue-500 bg-clip-text text-transparent">
-            DebugMemory
-          </h1>
-          <p className="text-slate-400 text-sm mt-1">
-            Context-Aware Terminal & Stack-Trace Incident Resolution Knowledge Base
-          </p>
-        </div>
-        <div className="flex items-center gap-3">
-          <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-medium bg-emerald-950 text-emerald-400 border border-emerald-800">
-            <span className="w-2 h-2 mr-2 bg-emerald-400 rounded-full animate-pulse"></span>
-            Redis Semantic Cache Active
-          </span>
-          <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-medium bg-blue-950 text-blue-400 border border-blue-800">
-            pgvector HNSW Ready
-          </span>
-        </div>
-      </div>
-
-      {/* KPI Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-4 gap-4 my-8">
-        <div className="bg-slate-900 border border-slate-800 p-5 rounded-xl">
-          <div className="text-slate-400 text-xs font-semibold uppercase tracking-wider">Semantic Cache</div>
-          <div className="text-3xl font-bold text-emerald-400 mt-2">Enabled</div>
-          <div className="text-xs text-slate-500 mt-1">Redis when available; otherwise in-memory</div>
-        </div>
-        <div className="bg-slate-900 border border-slate-800 p-5 rounded-xl">
-          <div className="text-slate-400 text-xs font-semibold uppercase tracking-wider">Hybrid Retrieval</div>
-          <div className="text-3xl font-bold text-cyan-400 mt-2">In-memory</div>
-          <div className="text-xs text-slate-500 mt-1">PostgreSQL integration pending</div>
-        </div>
-        <div className="bg-slate-900 border border-slate-800 p-5 rounded-xl">
-          <div className="text-slate-400 text-xs font-semibold uppercase tracking-wider">Response Validation</div>
-          <div className="text-3xl font-bold text-purple-400 mt-2">Pydantic v2</div>
-          <div className="text-xs text-slate-500 mt-1">Structured response validation</div>
-        </div>
-        <div className="bg-slate-900 border border-slate-800 p-5 rounded-xl">
-          <div className="text-slate-400 text-xs font-semibold uppercase tracking-wider">Incident Records</div>
-          <div className="text-3xl font-bold text-amber-400 mt-2">{incidents.length}</div>
-          <div className="text-xs text-slate-500 mt-1">Loaded incidents (including demo fallback)</div>
-        </div>
-      </div>
-
-      {/* Filter Toolbar */}
-      <div className="flex items-center justify-between mb-6">
-        <div className="flex items-center gap-2">
-          {['all', 'python', 'cpp', 'docker', 'sql'].map(rt => (
-            <button
-              key={rt}
-              onClick={() => setFilterRuntime(rt)}
-              className={`px-4 py-1.5 rounded-lg text-sm font-medium transition ${
-                filterRuntime === rt
-                  ? 'bg-cyan-500 text-slate-950 font-semibold'
-                  : 'bg-slate-900 text-slate-400 hover:bg-slate-800 hover:text-slate-200'
-              }`}
-            >
-              {rt.toUpperCase()}
-            </button>
-          ))}
-        </div>
-        <button 
-          onClick={fetchIncidents}
-          className="text-xs text-slate-400 hover:text-slate-200 flex items-center gap-1.5 bg-slate-900 border border-slate-800 px-3 py-1.5 rounded-lg"
-        >
-          ↻ Refresh Incidents
-        </button>
-      </div>
-
-      {/* Incidents Feed */}
-      <div className="space-y-4">
-        {incidents.map(inc => (
-          <div key={inc.incident_id} className="bg-slate-900 border border-slate-800 rounded-xl p-6 hover:border-slate-700 transition">
-            <div className="flex items-start justify-between">
-              <div>
-                <div className="flex items-center gap-3">
-                  <span className="px-2.5 py-0.5 rounded text-xs font-bold uppercase bg-red-950 text-red-400 border border-red-900">
-                    Exit {inc.exit_code}
-                  </span>
-                  <span className="text-sm font-semibold text-slate-200">{inc.error_type}</span>
-                  <span className="text-xs text-slate-500 font-mono">ID: {inc.incident_id.slice(0, 8)}</span>
-                </div>
-                <div className="mt-2 font-mono text-xs bg-slate-950 text-amber-300 px-3 py-2 rounded-lg border border-slate-800/80">
-                  $ {inc.command}
-                </div>
-              </div>
-
-              <div className="flex items-center gap-3">
-                <button
-                  onClick={() => handleUpvote(inc.incident_id, inc.incident_id)}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-950 text-emerald-300 border border-emerald-800 hover:bg-emerald-900 text-xs font-semibold transition"
-                >
-                  ▲ {inc.upvotes} Verified
-                </button>
-              </div>
-            </div>
-
-            {/* Resolved Fix Panel */}
-            {inc.latest_fix && (
-              <div className="mt-4 pt-4 border-t border-slate-800/80">
-                <div className="text-xs font-semibold text-cyan-400 uppercase tracking-wider">Root Cause:</div>
-                <p className="text-sm text-slate-300 mt-1">{inc.latest_fix.root_cause}</p>
-
-                {inc.latest_fix.shell_commands && inc.latest_fix.shell_commands.length > 0 && (
-                  <div className="mt-3">
-                    <div className="text-xs font-semibold text-slate-400 mb-1">Executable Resolution:</div>
-                    <div className="bg-slate-950 p-2.5 rounded-lg border border-slate-800 font-mono text-xs text-emerald-400 space-y-1">
-                      {inc.latest_fix.shell_commands.map((cmd, idx) => (
-                        <div key={idx}>$ {cmd}</div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                <div className="mt-3 flex items-center justify-between text-xs text-slate-500">
-                  <div>Verification: <code className="text-slate-400">{inc.latest_fix.verification_step}</code></div>
-                  <div>Env: {inc.os_name} • {inc.runtime_name} {inc.runtime_version}</div>
-                </div>
-              </div>
-            )}
-          </div>
-        ))}
-      </div>
-    </div>
-  );
+async function api(path, options = {}) {
+  const response = await fetch(`${API}${path}`, {
+    ...options,
+    headers: { ...(options.body ? { 'Content-Type': 'application/json' } : {}), ...options.headers },
+  });
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({}));
+    throw new Error(data.detail || `Request failed (${response.status})`);
+  }
+  return response.json();
 }
 
-const root = ReactDOM.createRoot(document.getElementById('root'));
-root.render(<Dashboard />);
+function App() {
+  const [incidents, setIncidents] = useState([]);
+  const [runtime, setRuntime] = useState('all');
+  const [selected, setSelected] = useState(null);
+  const [health, setHealth] = useState(null);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [formOpen, setFormOpen] = useState(false);
+  const [command, setCommand] = useState('');
+  const [trace, setTrace] = useState('');
+  const [runtimeName, setRuntimeName] = useState('python');
+  const [followUp, setFollowUp] = useState('');
+
+  const refresh = useCallback(async () => {
+    try {
+      const [items, status] = await Promise.all([
+        api(`/incidents?limit=100${runtime === 'all' ? '' : `&runtime=${encodeURIComponent(runtime)}`}`),
+        fetch('/health').then(async response => {
+          if (!response.ok) throw new Error('Health check unavailable');
+          return response.json();
+        }),
+      ]);
+      setIncidents(items);
+      setHealth(status);
+      setError('');
+    } catch (e) { setError(e.message); }
+  }, [runtime]);
+  useEffect(() => { refresh(); }, [refresh]);
+
+  const submitIncident = async (event) => {
+    event.preventDefault(); setBusy(true); setError('');
+    try {
+      const result = await api('/diagnose', { method: 'POST', body: JSON.stringify({
+        command, exit_code: 1, raw_stack_trace: trace,
+        environment: { os_name: navigator.platform || 'Unknown', runtime_name: runtimeName, runtime_version: 'unknown' },
+        git_context: {},
+      }) });
+      setFormOpen(false); setCommand(''); setTrace(''); await refresh();
+      await openIncident(result.incident_id);
+    } catch (e) { setError(e.message); }
+    finally { setBusy(false); }
+  };
+  const openIncident = async (id) => {
+    try { setSelected(await api(`/incidents/${id}`)); setError(''); }
+    catch (e) { setError(e.message); }
+  };
+  const verifyFix = async (item) => {
+    try { await api(`/fixes/${item.fix_id || item.incident_id}/upvote`, { method: 'POST' }); await refresh(); if (selected?.incident_id === item.incident_id) await openIncident(item.incident_id); }
+    catch (e) { setError(e.message); }
+  };
+  const ask = async (event) => {
+    event.preventDefault(); if (!selected || !followUp.trim()) return;
+    setBusy(true);
+    try { await api(`/sessions/${selected.incident_id}/ask`, { method: 'POST', body: JSON.stringify({ message: followUp }) }); setFollowUp(''); await openIncident(selected.incident_id); }
+    catch (e) { setError(e.message); }
+    finally { setBusy(false); }
+  };
+
+  return <main className="shell">
+    <header className="topbar"><a className="brand" href="#"><span className="brand-mark">D</span><span>Debug<span className="brand-accent">Memory</span><small>INCIDENT WORKSPACE</small></span></a>
+      <div className="top-actions"><span className={`status ${health ? 'ok' : 'offline'}`}><i />{health ? 'API connected' : 'API unavailable'}</span><button className="button primary" onClick={() => setFormOpen(true)}>＋ Report incident</button></div>
+    </header>
+    <section className="hero"><div><div className="eyebrow">DEVELOPER KNOWLEDGE BASE</div><h1>Make the next failure<br/><em>easier to solve.</em></h1><p>Capture an error, find what worked before, and keep the debugging context in one place.</p></div><div className="hero-stat"><span className="stat-value">{incidents.length.toString().padStart(2, '0')}</span><span className="stat-label">SAVED INCIDENTS</span><span className="stat-rule"/><span className="stat-label">{health?.database || 'checking database'}</span></div></section>
+    {error && <div className="notice"><span>{error}</span><button onClick={() => setError('')}>Dismiss</button></div>}
+    <section className="workspace"><div className="feed-column"><div className="section-heading"><div><div className="eyebrow">YOUR DEBUG HISTORY</div><h2>Incidents <span>{incidents.length}</span></h2></div><button className="button subtle" onClick={refresh}>↻ Refresh</button></div>
+      <div className="filters">{runtimes.map(r => <button key={r} onClick={() => setRuntime(r)} className={runtime === r ? 'filter active' : 'filter'}>{r}</button>)}</div>
+      <div className="incident-list">{incidents.map((item, idx) => <article key={item.incident_id} className={`incident ${selected?.incident_id === item.incident_id ? 'selected' : ''}`} onClick={() => openIncident(item.incident_id)}>
+        <div className="incident-index">{String(incidents.length - idx).padStart(2, '0')}</div><div className="incident-main"><div className="incident-meta"><span className="error-type">{item.error_type}</span><span className="runtime-pill">{item.runtime_name}</span>{item.is_verified && <span className="verified">✓ VERIFIED</span>}</div><div className="command">$ {item.command}</div><div className="incident-foot"><time>{new Date(item.created_at).toLocaleString()}</time><span>{item.source}</span><span>{Math.round((item.latest_fix?.confidence_score || 0) * 100)}% confidence</span></div></div><div className="incident-arrow">↗</div>
+      </article>)}{incidents.length === 0 && <div className="empty"><span>⌁</span><h3>{health ? 'No incidents yet' : 'Waiting for the API'}</h3><p>{health ? 'Report a failure to get a diagnosis and start your history.' : 'Start the backend service to load your incident workspace.'}</p>{health && <button className="button primary" onClick={() => setFormOpen(true)}>Report your first incident</button>}</div>}</div>
+    </div>
+    <aside className="detail-column">{selected ? <><div className="detail-header"><div><div className="eyebrow">INCIDENT DETAIL</div><h2>{selected.error_type}</h2></div><button className="icon-button" onClick={() => setSelected(null)} aria-label="Close detail">×</button></div><div className="detail-command">$ {selected.command}<span>EXIT {selected.exit_code}</span></div>
+      <div className="detail-section"><div className="detail-label">ROOT CAUSE <span>{Math.round((selected.latest_fix?.confidence_score || 0) * 100)}% CONFIDENCE</span></div><p>{selected.latest_fix?.root_cause || 'No diagnosis available.'}</p></div>
+      <div className="detail-section"><div className="detail-label">DIAGNOSIS METHOD</div><p>{selected.diagnosis_metadata?.strategy || selected.source}{selected.diagnosis_metadata?.provider ? ` · ${selected.diagnosis_metadata.provider} / ${selected.diagnosis_metadata.model}` : ''}</p>{selected.diagnosis_metadata?.retrieved_incidents?.length > 0 && <p>Retrieved context: {selected.diagnosis_metadata.retrieved_incidents.map(item => `${item.incident_id.slice(0,8)} (${item.score})`).join(', ')}</p>}</div>
+      {selected.latest_fix?.shell_commands?.length > 0 && <div className="detail-section"><div className="detail-label">SUGGESTED COMMANDS</div><pre>{selected.latest_fix.shell_commands.map(c => `$ ${c}`).join('\n')}</pre></div>}
+      {selected.latest_fix?.code_changes?.length > 0 && <div className="detail-section"><div className="detail-label">CODE / CONFIG NOTES</div><pre>{selected.latest_fix.code_changes.join('\n')}</pre></div>}
+      <div className="detail-section verify"><div className="detail-label">VERIFY THE FIX</div><p>{selected.latest_fix?.verification_step}</p><button className="button verify-button" onClick={() => verifyFix(selected)}>{selected.is_verified ? '✓ Verified' : '✓ Mark as working'} <span>↑ {selected.upvotes || 0}</span></button></div>
+      <div className="detail-section"><div className="detail-label">RAW ERROR</div><pre className="trace">{selected.raw_stack_trace || 'No trace stored.'}</pre></div>
+      <div className="detail-section"><div className="detail-label">FOLLOW-UP DEBUGGING</div>{(selected.follow_ups || []).map((turn, i) => <div className="turn" key={i}><b>You</b><p>{turn.user}</p><b>DebugMemory</b><p>{turn.agent}</p></div>)}<form className="ask-form" onSubmit={ask}><textarea value={followUp} onChange={e => setFollowUp(e.target.value)} placeholder="What did you try? What happened next?" rows="3"/><button className="button primary" disabled={busy || !followUp.trim()}>{busy ? 'Thinking…' : 'Ask follow-up →'}</button></form></div>
+    </> : <div className="detail-empty"><span className="detail-glyph">↖</span><h3>Choose an incident</h3><p>Select a saved incident to inspect the diagnosis, verification step, and follow-up history.</p><div className="detail-decoration">TRACE<br/>CONTEXT<br/>RESOLUTION</div></div>}</aside></section>
+    {formOpen && <div className="modal-backdrop" onClick={e => e.target === e.currentTarget && setFormOpen(false)}><form className="modal" onSubmit={submitIncident}><button type="button" className="icon-button modal-close" onClick={() => setFormOpen(false)}>×</button><div className="eyebrow">CAPTURE A FAILURE</div><h2>Report an incident</h2><p>Paste the command and error output to get a structured diagnosis.</p><label>FAILED COMMAND<input required value={command} onChange={e => setCommand(e.target.value)} placeholder="python app.py"/></label><label>RUNTIME<select value={runtimeName} onChange={e => setRuntimeName(e.target.value)}>{['python','node','cpp','docker','sql','other'].map(value => <option key={value} value={value}>{value}</option>)}</select></label><label>ERROR OUTPUT<textarea required rows="8" value={trace} onChange={e => setTrace(e.target.value)} placeholder={'Traceback (most recent call last):\n  ...'} /></label><div className="modal-actions"><button type="button" className="button subtle" onClick={() => setFormOpen(false)}>Cancel</button><button disabled={busy} className="button primary">{busy ? 'Diagnosing…' : 'Diagnose incident →'}</button></div></form></div>}
+    <footer><span>DEBUGMEMORY <i>•</i> LOCAL INCIDENT WORKSPACE</span><span>{health ? `DATABASE ${health.database.toUpperCase()} · CACHE ${health.semantic_cache.toUpperCase()}` : 'CONNECTING TO SERVICE'}</span></footer>
+  </main>;
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App/>);

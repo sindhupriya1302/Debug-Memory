@@ -39,6 +39,18 @@ class HybridRetrievalEngine:
         Executes hybrid search and rank fusion.
         Returns: (FixResolution, fused_score, incident_id) if score >= confidence_cutoff, else None.
         """
+        candidates = await self.search_candidates(normalized_trace, error_type, query_embedding, environment, limit)
+        if candidates and candidates[0]["score"] >= self.confidence_cutoff:
+            top = candidates[0]
+            fix_obj = top["fix"] if isinstance(top["fix"], FixResolution) else FixResolution(**top["fix"])
+            return fix_obj, top["score"], top["incident_id"]
+        return None
+
+    async def search_candidates(
+        self, normalized_trace: str, error_type: str, query_embedding: List[float],
+        environment: EnvironmentInfo, limit: int = 5
+    ) -> List[Dict[str, Any]]:
+        """Return ranked incident context for direct reuse or LLM-grounded RAG."""
         candidates = []
 
         # If connected to a real Postgres pgvector instance:
@@ -90,15 +102,17 @@ class HybridRetrievalEngine:
                 "score": final_score,
                 "fix": item["fix"],
                 "dense_sim": dense_sim,
-                "env_matched": env_matched
+                "env_matched": env_matched,
+                "is_verified": bool(item.get("is_verified", False)),
+                "error_type": item.get("error_type", "UnknownError"),
+                "normalized_trace": item.get("normalized_trace", ""),
+                "environment": item_env,
             })
 
         # Sort candidates descending by score
         candidates.sort(key=lambda x: x["score"], reverse=True)
 
-        if candidates and candidates[0]["score"] >= self.confidence_cutoff:
-            top = candidates[0]
-            fix_obj = top["fix"] if isinstance(top["fix"], FixResolution) else FixResolution(**top["fix"])
-            return fix_obj, top["score"], top["incident_id"]
-
-        return None
+        for candidate in candidates:
+            if not isinstance(candidate["fix"], FixResolution):
+                candidate["fix"] = FixResolution(**candidate["fix"])
+        return candidates[:limit]

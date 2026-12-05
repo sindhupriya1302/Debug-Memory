@@ -1,7 +1,13 @@
 import re
 import hashlib
+import logging
+import asyncio
 import numpy as np
 from typing import List
+import httpx
+from app.core.config import settings
+
+logger = logging.getLogger(__name__)
 
 class TraceNormalizer:
     r"""
@@ -104,6 +110,47 @@ class EmbeddingService:
         if norm > 0:
             vec = vec / norm
         return vec.tolist()
+
+    async def get_embedding_async(self, text: str) -> tuple[List[float], str]:
+        """Use provider embeddings when configured; fall back to deterministic local vectors."""
+        provider = settings.LLM_PROVIDER.strip().lower()
+        timeout = httpx.Timeout(settings.LLM_TIMEOUT_SECONDS)
+        try:
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                if provider == "openai" and settings.OPENAI_API_KEY:
+                    model = "text-embedding-3-small"
+                    response = await client.post(
+                        "https://api.openai.com/v1/embeddings",
+                        headers={"Authorization": f"Bearer {settings.OPENAI_API_KEY}"},
+                        json={"model": model, "input": text[:24000], "dimensions": self.dimension},
+                    )
+                    response.raise_for_status()
+                    values = response.json()["data"][0]["embedding"]
+                    if len(values) == self.dimension:
+                        return values, f"openai:{model}:{self.dimension}"
+                elif provider == "gemini" and settings.GEMINI_API_KEY:
+                    model = "gemini-embedding-001"
+                    response = None
+                    for attempt in range(3):
+                        response = await client.post(
+                        f"https://generativelanguage.googleapis.com/v1beta/models/{model}:embedContent",
+                        headers={"x-goog-api-key": settings.GEMINI_API_KEY},
+                        json={"model": f"models/{model}",
+                              "content": {"parts": [{"text": text[:24000]}]},
+                              "taskType": "SEMANTIC_SIMILARITY",
+                              "outputDimensionality": self.dimension},
+                        )
+                        if response.status_code not in {429, 500, 502, 503, 504} or attempt == 2:
+                            break
+                        await asyncio.sleep(0.75 * (attempt + 1))
+                    assert response is not None
+                    response.raise_for_status()
+                    values = response.json()["embedding"]["values"]
+                    if len(values) == self.dimension:
+                        return values, f"gemini:{model}:{self.dimension}"
+        except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
+            logger.warning("Embedding API failed; using local token-hash embeddings: %s", exc)
+        return self.get_embedding(text), "hashing-v1"
 
     @staticmethod
     def cosine_similarity(v1: List[float], v2: List[float]) -> float:

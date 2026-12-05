@@ -1,92 +1,44 @@
-# DebugMemory — Context-Aware Terminal & Stack-Trace Incident Resolution Agent
+# DebugMemory
 
-**DebugMemory** is a developer-platform prototype designed to reduce repeated debugging work. It intercepts failed terminal commands, normalizes and embeds stack traces, deduplicates errors via a sub-50ms Redis-compatible semantic cache (in-memory fallback by default), uses an in-memory hybrid retrieval fallback, and runs a rule-based diagnosis agent with strict Pydantic v2 structured outputs.
+DebugMemory captures failed commands, creates a structured diagnosis, and keeps incidents, fixes, verification votes, and follow-up turns in persistent storage. The browser dashboard and `dm` CLI use the same API.
 
----
+## Run locally
 
-## 📁 Project Architecture & Folder Structure
+Requirements: Python 3.10+ and Node.js 20+.
 
-```
-DebugMemory/
-├── docker-compose.yml              # PostgreSQL (pgvector 16), Redis 7, FastAPI Backend, React Frontend
-├── init.sql                        # DDL with pgvector HNSW index, tsvector full-text index & tables
-├── pyproject.toml                  # dm CLI tool packaging & entrypoints
-├── backend/
-│   ├── Dockerfile
-│   ├── requirements.txt
-│   └── app/
-│       ├── main.py                 # FastAPI application entrypoint & middleware
-│       ├── api/v1/routes.py        # /diagnose, /sessions/{id}/ask, /incidents, /fixes/{id}/upvote
-│       ├── core/config.py          # Settings & environment configurations
-│       ├── models/db_models.py     # SQLAlchemy 2.0 relational & vector models
-│       ├── schemas/incident.py     # Pydantic v2 FixResolution strict output contracts
-│       └── services/
-│           ├── embeddings.py       # Regex trace normalizer (strips hex, timestamps, homes) & vectorizer
-│           ├── cache.py            # Redis-compatible semantic cache (in-memory fallback by default) with scoped cosine similarity (>= 0.96)
-│           ├── retrieval.py        # In-memory hybrid ranking (PostgreSQL query integration is pending)
-│           └── agent.py            # Rule-based diagnosis with local knowledge tools (no live LLM calls)
-├── cli/
-│   └── dm/
-│       ├── main.py                 # Typer + Rich CLI (`dm run`, `dm verify`, `dm ask`)
-│       └── context.py              # Environment detector & Git status/diff extractor
-├── evals/
-│   ├── dataset.json                # 30-case benchmark (Python, C++, Docker, SQL)
-│   └── run_evals.py                # Automated evaluation suite verifying metrics
-└── frontend/
-    ├── Dockerfile
-    ├── index.html
-    ├── package.json
-    ├── vite.config.js
-    └── src/
-        └── main.jsx                # React 18 + Tailwind incident dashboard & upvote UI
+```powershell
+python -m pip install -e .
+python -m pip install -r backend/requirements.txt
+cd backend
+python -m uvicorn app.main:app --reload --port 8000
 ```
 
----
+In another terminal:
 
-## 🚀 Quickstart
-
-### 1. Start Services via Docker Compose
-```bash
-docker compose up -d
+```powershell
+cd frontend
+npm install
+npm run dev
 ```
-- **Backend API**: `http://localhost:8000/docs`
-- **Dashboard UI**: `http://localhost:3000`
-- **Postgres (pgvector)**: `localhost:5432`
-- **Redis Cache**: `localhost:6379`
 
-### 2. Install & Use the Terminal CLI (`dm`)
-```bash
-pip install -e .
+Open http://localhost:3000. The local API uses `backend/debugmemory.db` (SQLite) by default, so it works without Docker, PostgreSQL, Redis, or an LLM key. The API docs are at http://localhost:8000/docs. Run a failure through the CLI with `dm run -- python app.py`; use `dm verify <incident-or-fix-id>` and `dm ask <incident-id> "what happened after trying the fix?"` to continue the same flow.
+
+## Run with PostgreSQL and Redis
+
+```powershell
+docker compose up --build
 ```
-- **Intercept terminal crashes**:
-  ```bash
-  dm run -- python app.py
-  ```
-- **Upvote and verify a working fix**:
-  ```bash
-  dm verify <incident_id_or_fix_id>
-  ```
-- **Continue a stateful debugging session**:
-  ```bash
-  dm ask <incident_id> "The port is still busy after stopping container, what next?"
-  ```
 
----
+The dashboard is at http://localhost:3000 and the API at http://localhost:8000. Compose uses PostgreSQL with pgvector for indexed nearest-neighbor candidate search and Redis for the optional semantic cache. If Redis is unavailable, the API remains usable and reports the in-memory cache status. The API runs additive schema updates on startup for fields introduced by this version.
 
-## Current implementation status
+Copy `backend/.env.example` to `backend/.env`, then set an API key to enable model-backed diagnosis. Choose `LLM_PROVIDER=openai` with `OPENAI_API_KEY`, or `LLM_PROVIDER=gemini` with `GEMINI_API_KEY`; `LLM_MODEL` can override the default model for that provider. Settings can also be supplied as environment variables. Without a key, the local rule-based fallback remains available. `DATABASE_URL` defaults to SQLite locally and is set to PostgreSQL by Compose.
 
-- Redis is connected at backend startup when reachable; otherwise the semantic cache falls back to process-local memory.
-- Incident, fix, and session records are currently stored in process memory. They are lost when the backend restarts.
-- `init.sql` provisions PostgreSQL/pgvector tables and indexes, but the API does not yet persist to or query PostgreSQL.
-- Diagnosis is rule-based; `GEMINI_API_KEY` and `OPENAI_API_KEY` are configuration placeholders, not active LLM integrations.
-- The frontend includes demo incidents and sample incident records when the API has no records; those are illustrative, not production telemetry.
+## How diagnosis works
 
-## 📊 Evaluation & Benchmark Targets
-Run the 30-case benchmark:
-```bash
-python evals/run_evals.py
-```
-- **Pydantic Schema Pass Rate**: target 100% (run the benchmark to measure)
-- **Tool-Selection Accuracy**: > 90% (the current benchmark's tool metric is a dataset-label check, not measured runtime tool selection)
-- **Hybrid Retrieval Recall / MRR**: > 0.85
-- **Semantic Cache Hit Latency**: < 50ms
+The API normalizes a trace and checks a runtime-scoped semantic cache. With a provider key configured, it gets a 1536-dimensional embedding from OpenAI or Gemini; otherwise it uses deterministic local token hashing. The embedding model is stored with the incident, and retrieval/cache comparisons never mix incompatible embedding spaces. Only user-verified fixes enter the cache for direct reuse. On a cache miss, it retrieves similar persisted incidents; a high-confidence verified database match can be reused, while other retrieved examples are sent to the configured LLM as RAG context. The LLM returns a structured diagnosis validated with Pydantic. If no key is configured or a provider call fails, the local rule-based agent remains as a fallback. Follow-up questions use the same configured provider when available. Suggested commands are displayed for a person to review and are never executed by the backend.
+
+API routes include `POST /api/v1/diagnose`, `GET /api/v1/incidents`, `GET /api/v1/incidents/{id}`, `POST /api/v1/sessions/{id}/ask`, `POST /api/v1/fixes/{id}/upvote`, and `GET /health`.
+
+## Evaluation
+
+Run `python evals/run_evals.py` from the repository root. This benchmark covers the current in-process normalizer, cache, ranker, and rule-based agent. Its “tool selection” result checks dataset labels, so it is not a measure of live tool choice or production diagnosis quality.

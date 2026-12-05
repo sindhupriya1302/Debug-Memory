@@ -1,7 +1,6 @@
 from pydantic import BaseModel, Field
 from typing import List, Optional, Dict, Any
 from datetime import datetime
-from uuid import UUID
 
 class FixResolution(BaseModel):
     """Strict structured output schema enforced for LLM diagnosis and API responses."""
@@ -23,6 +22,13 @@ class DiagnoseRequest(BaseModel):
     environment: EnvironmentInfo
     git_context: Optional[Dict[str, Any]] = Field(default_factory=dict)
 
+class ManualIncidentRequest(BaseModel):
+    command: str
+    exit_code: int = 1
+    raw_stack_trace: str
+    environment: EnvironmentInfo
+    git_context: Optional[Dict[str, Any]] = Field(default_factory=dict)
+
 class DiagnoseResponse(BaseModel):
     incident_id: str
     fix_id: Optional[str] = None
@@ -30,6 +36,9 @@ class DiagnoseResponse(BaseModel):
     latency_ms: float
     fix: FixResolution
     created_at: datetime = Field(default_factory=datetime.utcnow)
+    provider: Optional[str] = None
+    model: Optional[str] = None
+    retrieved_incidents: List[str] = Field(default_factory=list)
 
 class FollowUpRequest(BaseModel):
     message: str
@@ -53,6 +62,21 @@ class IncidentSummary(BaseModel):
     latest_fix: Optional[FixResolution] = None
     upvotes: int = 0
     is_verified: bool = False
+    fix_id: Optional[str] = None
+    source: str = "agent"
+    raw_stack_trace: Optional[str] = None
+    diagnosis_metadata: Dict[str, Any] = Field(default_factory=dict)
+
+class IncidentDetail(IncidentSummary):
+    git_context: Dict[str, Any] = Field(default_factory=dict)
+    follow_ups: List[Dict[str, str]] = Field(default_factory=list)
+
+class HealthResponse(BaseModel):
+    status: str
+    service: str
+    database: str
+    semantic_cache: str
+    hybrid_retrieval: str
 
 class UpvoteResponse(BaseModel):
     fix_id: str

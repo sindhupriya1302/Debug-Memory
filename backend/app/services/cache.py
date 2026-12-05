@@ -25,7 +25,8 @@ class SemanticCache:
     async def get_cached_fix(
         self, 
         runtime: str, 
-        query_embedding: List[float]
+        query_embedding: List[float],
+        embedding_model: str = "hashing-v1",
     ) -> Optional[Tuple[FixResolution, float, str]]:
         """
         Scan cache entries for the given runtime and return hit if cosine similarity >= threshold.
@@ -53,7 +54,8 @@ class SemanticCache:
 
         for item in items:
             cached_emb = item.get("embedding")
-            if not cached_emb:
+            if (not cached_emb or not item.get("verified", False)
+                    or item.get("embedding_model", "hashing-v1") != embedding_model):
                 continue
             sim = EmbeddingService.cosine_similarity(query_embedding, cached_emb)
             if sim > best_sim:
@@ -71,7 +73,9 @@ class SemanticCache:
         runtime: str, 
         incident_id: str, 
         embedding: List[float], 
-        fix: FixResolution
+        fix: FixResolution,
+        verified: bool = False,
+        embedding_model: str = "hashing-v1",
     ):
         """Store embedding and resolution payload scoped by runtime."""
         runtime_key = runtime.lower()
@@ -80,6 +84,8 @@ class SemanticCache:
             "runtime": runtime_key,
             "embedding": embedding,
             "fix": fix.model_dump(),
+            "verified": verified,
+            "embedding_model": embedding_model,
         }
 
         if self.redis:

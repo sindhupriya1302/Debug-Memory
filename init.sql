@@ -24,6 +24,9 @@ CREATE TABLE IF NOT EXISTS incidents (
     normalized_trace TEXT NOT NULL,
     git_context JSONB DEFAULT '{}'::jsonb,
     trace_embedding vector(1536),
+    source VARCHAR(50) NOT NULL DEFAULT 'agent',
+    latest_fix_id UUID,
+    diagnosis_metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
     tsv_trace tsvector GENERATED ALWAYS AS (to_tsvector('english', error_type || ' ' || normalized_trace)) STORED,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
@@ -63,6 +66,7 @@ CREATE INDEX IF NOT EXISTS idx_incidents_tsv_trace
 
 -- Foreign Key & Filter Indexes
 CREATE INDEX IF NOT EXISTS idx_incidents_env_id ON incidents(env_id);
+CREATE INDEX IF NOT EXISTS idx_incidents_latest_fix_id ON incidents(latest_fix_id);
 CREATE INDEX IF NOT EXISTS idx_resolved_fixes_incident_id ON resolved_fixes(incident_id);
 CREATE INDEX IF NOT EXISTS idx_resolved_fixes_upvotes ON resolved_fixes(upvotes DESC);
 CREATE INDEX IF NOT EXISTS idx_agent_sessions_incident_id ON agent_sessions(incident_id);

@@ -91,11 +91,12 @@ def run(
     source = data["source"]
     latency = data["latency_ms"]
 
-    source_badge = (
-        "[bold green]⚡ CACHE HIT[/bold green]" if source == "cache" 
-        else "[bold blue]🔍 HYBRID SEARCH MATCH[/bold blue]" if source == "database_hybrid"
-        else "[bold magenta]🤖 AGENT SYNTHESIZED[/bold magenta]"
-    )
+    source_badge = {
+        "verified_cache": "[bold green]⚡ VERIFIED CACHE HIT[/bold green]",
+        "database_hybrid": "[bold blue]🔍 VERIFIED INCIDENT MATCH[/bold blue]",
+        "llm": "[bold magenta]🤖 LLM + RETRIEVED CONTEXT[/bold magenta]",
+        "agent_fallback": "[bold yellow]⚙ LOCAL FALLBACK[/bold yellow]",
+    }.get(source, "[bold magenta]🤖 DIAGNOSIS[/bold magenta]")
 
     console.print(Panel(
         f"{source_badge}  |  Latency: [bold yellow]{latency}ms[/bold yellow]  |  Incident: [dim]{incident_id}[/dim]\n\n"

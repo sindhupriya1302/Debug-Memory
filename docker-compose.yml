@@ -1,5 +1,3 @@
-version: '3.8'
-
 services:
   postgres:
     image: pgvector/pgvector:pg16
@@ -37,10 +35,12 @@ services:
       context: ./backend
       dockerfile: Dockerfile
     container_name: debugmemory-backend
+    env_file:
+      - ./backend/.env
     environment:
       - DATABASE_URL=postgresql+asyncpg://debugmemory:debugmemory_password@postgres:5432/debugmemory_db
       - REDIS_URL=redis://redis:6379/0
-      - GEMINI_API_KEY=${GEMINI_API_KEY}
+      - AUTO_CREATE_TABLES=true
     ports:
       - "8000:8000"
     depends_on:

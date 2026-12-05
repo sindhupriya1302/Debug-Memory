@@ -1,286 +1,289 @@
 import time
 import uuid
 import logging
-from typing import List, Optional
-from fastapi import APIRouter, HTTPException, Query
+import httpx
+import re
+from datetime import datetime, timezone
+from typing import Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import select, desc, func, or_
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.db import get_session
+from app.models.db_models import EnvironmentModel, IncidentModel, ResolvedFixModel, AgentSessionModel
 from app.schemas.incident import (
-    DiagnoseRequest, DiagnoseResponse,
-    FollowUpRequest, FollowUpResponse,
-    IncidentSummary, UpvoteResponse,
-    FixResolution
+    DiagnoseRequest, DiagnoseResponse, FollowUpRequest, FollowUpResponse,
+    IncidentSummary, IncidentDetail, UpvoteResponse, FixResolution, HealthResponse,
 )
 from app.services.embeddings import TraceNormalizer, EmbeddingService
 from app.services.cache import SemanticCache
 from app.services.retrieval import HybridRetrievalEngine
 from app.services.agent import DebugAgent
+from app.services.llm import DiagnosisLLM
+from app.core.config import settings
 
 logger = logging.getLogger(__name__)
-
 router = APIRouter(prefix="/api/v1", tags=["DebugMemory"])
-
-# Singleton services instances
 embedding_service = EmbeddingService(dimension=1536)
-semantic_cache = SemanticCache()
-hybrid_engine = HybridRetrievalEngine()
+semantic_cache = SemanticCache(similarity_threshold=settings.CACHE_SIMILARITY_THRESHOLD)
+hybrid_engine = HybridRetrievalEngine(confidence_cutoff=settings.HYBRID_CONFIDENCE_THRESHOLD)
 debug_agent = DebugAgent()
+diagnosis_llm = DiagnosisLLM()
 
-# In-memory storage for active session tracking & dashboard records
-incidents_db = {}
-fixes_db = {}
-sessions_db = {}
+
+def _safe_provider_error(exc: Exception) -> str:
+    message = str(exc)
+    for secret in (settings.OPENAI_API_KEY, settings.GEMINI_API_KEY):
+        if secret:
+            message = message.replace(secret, "[redacted]")
+    message = re.sub(r"([?&](?:key|api_key)=)[^&\s]+", r"\1[redacted]", message, flags=re.IGNORECASE)
+    return message[:500]
+
+
+def _fix(row: ResolvedFixModel) -> FixResolution:
+    return FixResolution(root_cause=row.root_cause, confidence_score=row.confidence_score,
+                         shell_commands=row.shell_commands or [], code_changes=row.code_changes or [],
+                         verification_step=row.verification_step)
+
+
+async def _store(session: AsyncSession, req: DiagnoseRequest, normalized: str, error_type: str,
+                 embedding: list[float], fix: FixResolution, source: str, verified: bool = False,
+                 diagnosis_metadata: dict | None = None):
+    env_data = req.environment.model_dump()
+    env = (await session.execute(select(EnvironmentModel).where(
+        EnvironmentModel.os_name == env_data["os_name"],
+        EnvironmentModel.runtime_name == env_data["runtime_name"],
+        EnvironmentModel.runtime_version == env_data["runtime_version"],
+    ))).scalar_one_or_none()
+    if env is None:
+        env = EnvironmentModel(**env_data)
+        session.add(env)
+        await session.flush()
+    incident = IncidentModel(
+        env_id=env.env_id, command=req.command, exit_code=req.exit_code, error_type=error_type,
+        raw_stack_trace=req.raw_stack_trace, normalized_trace=normalized, git_context=req.git_context or {},
+        trace_embedding=embedding, source=source, diagnosis_metadata=diagnosis_metadata or {},
+    )
+    session.add(incident)
+    await session.flush()
+    fixrow = ResolvedFixModel(incident_id=incident.incident_id, source=source,
+        root_cause=fix.root_cause, confidence_score=fix.confidence_score,
+        shell_commands=fix.shell_commands, code_changes=fix.code_changes,
+        verification_step=fix.verification_step, is_verified=verified,
+        upvotes=1 if verified else 0)
+    session.add(fixrow)
+    await session.flush()
+    incident.latest_fix_id = fixrow.fix_id
+    await session.commit()
+    return incident, fixrow
+
 
 @router.post("/diagnose", response_model=DiagnoseResponse)
-async def diagnose_incident(req: DiagnoseRequest):
-    """
-    Main Ingestion & Diagnosis Pipeline:
-    1. Normalize trace (strip memory addresses, timestamps, home paths)
-    2. Generate vector embedding (1536-dim)
-    3. Redis Semantic Cache Check (>= 0.96 similarity & matching runtime) -> < 50ms
-    4. In-memory hybrid retrieval (PostgreSQL query integration is pending)
-    5. Novel Error: Rule-based diagnosis agent with strict FixResolution
-    6. Persist to DB and update cache
-    """
-    start_time = time.perf_counter()
-    
-    # 1. Normalize Trace & Extract Error Type
-    normalized_trace = TraceNormalizer.normalize(req.raw_stack_trace)
+async def diagnose_incident(req: DiagnoseRequest, session: AsyncSession = Depends(get_session)):
+    started = time.perf_counter()
+    normalized = TraceNormalizer.normalize(req.raw_stack_trace)
     error_type = TraceNormalizer.extract_error_type(req.raw_stack_trace)
-    
-    # 2. Embedding
-    query_embedding = embedding_service.get_embedding(normalized_trace)
-    
-    incident_id = str(uuid.uuid4())
+    embedding, embedding_model = await embedding_service.get_embedding_async(normalized)
     runtime = req.environment.runtime_name
-    
-    # 3. Step 1: Redis Semantic Cache Check
-    cache_hit = await semantic_cache.get_cached_fix(runtime, query_embedding)
+    cache_hit = await semantic_cache.get_cached_fix(runtime, embedding, embedding_model)
+    source = "llm"
+    verified = False
+    fix = None
+    provider = None
+    model = None
+    retrieved = []
+    metadata = {"strategy": "rag", "provider": None, "model": None, "retrieved_incidents": [],
+                "cache_similarity": None, "embedding_model": embedding_model}
     if cache_hit:
-        cached_fix, sim, _cached_incident_id = cache_hit
-        latency_ms = (time.perf_counter() - start_time) * 1000.0
-        logger.info(f"[CACHE HIT] Returning verified fix in {latency_ms:.2f}ms (similarity: {sim:.3f})")
-        
-        # Save incident record for traceability
-        cached_fix_id = str(uuid.uuid4())
-        fixes_db[cached_fix_id] = {
-            "fix_id": cached_fix_id,
-            "incident_id": incident_id,
-            "source": "cache",
-            "fix": cached_fix,
-            "upvotes": 0,
-            "is_verified": False
-        }
-        incidents_db[incident_id] = {
-            "incident_id": incident_id,
-            "command": req.command,
-            "exit_code": req.exit_code,
-            "error_type": error_type,
-            "raw_stack_trace": req.raw_stack_trace,
-            "normalized_trace": normalized_trace,
-            "environment": req.environment.model_dump(),
-            "git_context": req.git_context,
-            "created_at": time.time(),
-            "fix_id": cached_fix_id,
-            "source": "cache",
-            "fix": cached_fix
-        }
-        
-        return DiagnoseResponse(
-            incident_id=incident_id,
-            fix_id=cached_fix_id,
-            source="cache",
-            latency_ms=round(latency_ms, 2),
-            fix=cached_fix
-        )
+        fix, cache_similarity, cached_id = cache_hit
+        source, verified = "verified_cache", True
+        metadata.update({"strategy": "verified_cache", "cache_similarity": round(cache_similarity, 4),
+                         "matched_incident": cached_id, "verified": True})
+    else:
+        # A database-backed search always sees previously resolved incidents across restarts.
+        query = (select(IncidentModel, ResolvedFixModel, EnvironmentModel)
+            .join(ResolvedFixModel, ResolvedFixModel.fix_id == IncidentModel.latest_fix_id)
+            .outerjoin(EnvironmentModel, IncidentModel.env_id == EnvironmentModel.env_id))
+        if session.bind.dialect.name == "postgresql":
+            # Let pgvector's HNSW index preselect a bounded candidate set; sparse and
+            # community signals are fused by the shared ranker below.
+            embedding_field = IncidentModel.diagnosis_metadata["embedding_model"].as_string()
+            model_filter = embedding_field == embedding_model
+            if embedding_model == "hashing-v1":
+                model_filter = or_(model_filter, embedding_field.is_(None))
+            query = query.where(IncidentModel.trace_embedding.is_not(None), model_filter).order_by(
+                IncidentModel.trace_embedding.cosine_distance(embedding)).limit(200)
+        else:
+            query = query.order_by(desc(IncidentModel.created_at)).limit(500)
+        rows = (await session.execute(query)).all()
+        candidate_records = []
+        for incident, fixrow, env in rows:
+            if not incident.trace_embedding:
+                continue
+            stored_embedding_model = (incident.diagnosis_metadata or {}).get("embedding_model", "hashing-v1")
+            if stored_embedding_model != embedding_model:
+                continue
+            candidate_records.append({
+                "incident_id": str(incident.incident_id), "error_type": incident.error_type,
+                "normalized_trace": incident.normalized_trace, "embedding": incident.trace_embedding,
+                "environment": {"os_name": env.os_name if env else "", "runtime_name": env.runtime_name if env else "", "runtime_version": env.runtime_version if env else ""},
+                "fix": _fix(fixrow), "upvotes": fixrow.upvotes or 0, "is_verified": bool(fixrow.is_verified),
+            })
+        # Rank stored examples, using high confidence verified matches directly.
+        hybrid_engine._incidents_store = candidate_records
+        examples = await hybrid_engine.search_candidates(normalized, error_type, embedding, req.environment, limit=5)
+        retrieved = [item["incident_id"] for item in examples]
+        metadata["retrieved_incidents"] = [{"incident_id": item["incident_id"], "score": round(item["score"], 4),
+                                             "verified": item["is_verified"]} for item in examples]
+        confident = next((item for item in examples if item["score"] >= hybrid_engine.confidence_cutoff and item["is_verified"]), None)
+        if confident:
+            fix = confident["fix"]
+            source, verified = "database_hybrid", True
+            metadata.update({"strategy": "verified_retrieval", "matched_incident": confident["incident_id"], "verified": True})
+        else:
+            incident_context = {
+                "command": req.command, "exit_code": req.exit_code, "error_type": error_type,
+                "raw_stack_trace": req.raw_stack_trace[:16000], "normalized_trace": normalized[:12000],
+                "environment": req.environment.model_dump(), "git_context": req.git_context or {},
+            }
+            if diagnosis_llm.configured:
+                try:
+                    fix = await diagnosis_llm.diagnose(incident_context, examples)
+                    provider, model = diagnosis_llm.provider, diagnosis_llm.model
+                    metadata.update({"strategy": "llm_rag", "provider": provider, "model": model})
+                except (httpx.HTTPError, ValueError, KeyError, IndexError) as exc:
+                    logger.exception("LLM diagnosis failed; using local fallback")
+                    metadata["llm_error"] = _safe_provider_error(exc)
+                    source = "agent_fallback"
+                    fix = await debug_agent.diagnose(req.command, req.exit_code, error_type, normalized,
+                                                     req.environment, req.git_context or {})
+            else:
+                metadata["llm_unavailable"] = f"{diagnosis_llm.provider} API key is not configured"
+                source = "agent_fallback"
+                fix = await debug_agent.diagnose(req.command, req.exit_code, error_type, normalized,
+                                                 req.environment, req.git_context or {})
+    _, fixrow = await _store(session, req, normalized, error_type, embedding, fix, source, verified, metadata)
+    # Only fixes confirmed by a user or reused from a confirmed record enter the direct cache.
+    if verified:
+        await semantic_cache.store_fix(runtime, str(fixrow.incident_id), embedding, fix, verified=True,
+                                       embedding_model=embedding_model)
+    return DiagnoseResponse(incident_id=str(fixrow.incident_id), fix_id=str(fixrow.fix_id), source=source,
+                            latency_ms=round((time.perf_counter() - started) * 1000, 2), fix=fix,
+                            provider=provider, model=model, retrieved_incidents=retrieved)
 
-    # 4. Step 2: PostgreSQL Hybrid Retrieval Check
-    hybrid_hit = await hybrid_engine.search(
-        normalized_trace=normalized_trace,
-        error_type=error_type,
-        query_embedding=query_embedding,
-        environment=req.environment
-    )
-    if hybrid_hit:
-        retrieved_fix, fused_score, past_id = hybrid_hit
-        latency_ms = (time.perf_counter() - start_time) * 1000.0
-        logger.info(f"[HYBRID RETRIEVAL HIT] Found past fix (score: {fused_score:.3f})")
-        
-        # Warm the semantic cache
-        await semantic_cache.store_fix(runtime, incident_id, query_embedding, retrieved_fix)
-        
-        fix_id = str(uuid.uuid4())
-        fixes_db[fix_id] = {
-            "fix_id": fix_id,
-            "incident_id": incident_id,
-            "source": "database_hybrid",
-            "fix": retrieved_fix,
-            "upvotes": 1,
-            "is_verified": True
-        }
-        
-        incidents_db[incident_id] = {
-            "incident_id": incident_id,
-            "command": req.command,
-            "exit_code": req.exit_code,
-            "error_type": error_type,
-            "raw_stack_trace": req.raw_stack_trace,
-            "normalized_trace": normalized_trace,
-            "environment": req.environment.model_dump(),
-            "git_context": req.git_context,
-            "created_at": time.time(),
-            "fix_id": fix_id,
-            "source": "database_hybrid",
-            "fix": retrieved_fix
-        }
-        
-        return DiagnoseResponse(
-            incident_id=incident_id,
-            fix_id=fix_id,
-            source="database_hybrid",
-            latency_ms=round(latency_ms, 2),
-            fix=retrieved_fix
-        )
 
-    # 5. Step 3: Novel Error -> Stateful Tool-Calling Agent
-    logger.info("[CACHE/RETRIEVAL MISS] Invoking rule-based diagnosis agent for novel diagnosis")
-    agent_fix = await debug_agent.diagnose(
-        command=req.command,
-        exit_code=req.exit_code,
-        error_type=error_type,
-        normalized_trace=normalized_trace,
-        environment=req.environment,
-        git_context=req.git_context or {}
+def _summary(incident, fixrow, env):
+    fix = _fix(fixrow) if fixrow else None
+    return IncidentSummary(
+        incident_id=str(incident.incident_id), command=incident.command, exit_code=incident.exit_code,
+        error_type=incident.error_type, os_name=env.os_name if env else "Unknown",
+        runtime_name=env.runtime_name if env else "Unknown", runtime_version=env.runtime_version if env else "Unknown",
+        created_at=incident.created_at or datetime.now(timezone.utc), fix_count=1 if fix else 0,
+        latest_fix=fix, upvotes=fixrow.upvotes or 0 if fixrow else 0,
+        is_verified=bool(fixrow.is_verified) if fixrow else False,
+        fix_id=str(fixrow.fix_id) if fixrow else None, source=incident.source or "agent",
+        raw_stack_trace=incident.raw_stack_trace,
+        diagnosis_metadata=incident.diagnosis_metadata or {},
     )
-    
-    latency_ms = (time.perf_counter() - start_time) * 1000.0
-    
-    # 6. Persist Incident & Fix
-    fix_id = str(uuid.uuid4())
-    fixes_db[fix_id] = {
-        "fix_id": fix_id,
-        "incident_id": incident_id,
-        "source": "agent",
-        "fix": agent_fix,
-        "upvotes": 0,
-        "is_verified": False
-    }
-    
-    record = {
-        "incident_id": incident_id,
-        "command": req.command,
-        "exit_code": req.exit_code,
-        "error_type": error_type,
-        "raw_stack_trace": req.raw_stack_trace,
-        "normalized_trace": normalized_trace,
-        "embedding": query_embedding,
-        "environment": req.environment.model_dump(),
-        "git_context": req.git_context,
-        "created_at": time.time(),
-        "fix_id": fix_id,
-        "source": "agent",
-        "fix": agent_fix,
-        "upvotes": 0,
-        "is_verified": False
-    }
-    incidents_db[incident_id] = record
-    
-    # Seed hybrid engine so future similar queries find this fix
-    hybrid_engine.seed_in_memory_record(record)
-    
-    # Cache in Redis
-    await semantic_cache.store_fix(runtime, incident_id, query_embedding, agent_fix)
-    
-    return DiagnoseResponse(
-        incident_id=incident_id,
-        fix_id=fix_id,
-        source="agent",
-        latency_ms=round(latency_ms, 2),
-        fix=agent_fix
-    )
+
+
+async def _load_incident(session, incident_id: str):
+    try:
+        iid = uuid.UUID(incident_id)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Incident not found")
+    row = (await session.execute(select(IncidentModel, EnvironmentModel).outerjoin(
+        EnvironmentModel, IncidentModel.env_id == EnvironmentModel.env_id).where(IncidentModel.incident_id == iid))).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Incident not found")
+    incident, env = row
+    fixrow = (await session.execute(select(ResolvedFixModel).where(
+        ResolvedFixModel.fix_id == incident.latest_fix_id))).scalar_one_or_none()
+    return incident, fixrow, env
+
+
+@router.get("/incidents", response_model=list[IncidentSummary])
+async def list_incidents(runtime: Optional[str] = Query(None), limit: int = Query(50, ge=1, le=100),
+                         session: AsyncSession = Depends(get_session)):
+    stmt = select(IncidentModel, ResolvedFixModel, EnvironmentModel).outerjoin(
+        ResolvedFixModel, ResolvedFixModel.fix_id == IncidentModel.latest_fix_id).outerjoin(
+        EnvironmentModel, IncidentModel.env_id == EnvironmentModel.env_id)
+    if runtime:
+        stmt = stmt.where(func.lower(EnvironmentModel.runtime_name) == runtime.lower())
+    rows = (await session.execute(stmt.order_by(desc(IncidentModel.created_at)).limit(limit))).all()
+    return [_summary(*row) for row in rows]
+
+
+@router.get("/incidents/{incident_id}", response_model=IncidentDetail)
+async def get_incident(incident_id: str, session: AsyncSession = Depends(get_session)):
+    incident, fixrow, env = await _load_incident(session, incident_id)
+    summary = _summary(incident, fixrow, env).model_dump()
+    sessionrow = (await session.execute(select(AgentSessionModel).where(
+        AgentSessionModel.incident_id == incident.incident_id))).scalar_one_or_none()
+    summary["git_context"] = incident.git_context or {}
+    summary["follow_ups"] = sessionrow.messages if sessionrow else []
+    return IncidentDetail(**summary)
+
 
 @router.post("/sessions/{incident_id}/ask", response_model=FollowUpResponse)
-async def ask_followup(incident_id: str, req: FollowUpRequest):
-    """Multi-turn debugging turn connected to a past incident."""
-    incident = incidents_db.get(incident_id)
-    if not incident:
-        raise HTTPException(status_code=404, detail="Incident not found")
-        
-    session_id = sessions_db.get(incident_id, {}).get("session_id", str(uuid.uuid4()))
-    reply = await debug_agent.multi_turn_reply(incident, req.message)
-    
-    if incident_id not in sessions_db:
-        sessions_db[incident_id] = {
-            "session_id": session_id,
-            "incident_id": incident_id,
-            "turns": []
-        }
-    sessions_db[incident_id]["turns"].append({"user": req.message, "agent": reply})
-    
-    return FollowUpResponse(
-        incident_id=incident_id,
-        session_id=session_id,
-        reply=reply,
-        suggested_fix=incident.get("fix")
-    )
+async def ask_followup(incident_id: str, req: FollowUpRequest, session: AsyncSession = Depends(get_session)):
+    incident, fixrow, env = await _load_incident(session, incident_id)
+    context = {"command": incident.command, "environment": {"runtime_name": env.runtime_name if env else "runtime"},
+               "fix": _fix(fixrow).model_dump() if fixrow else None}
+    sessionrow = (await session.execute(select(AgentSessionModel).where(
+        AgentSessionModel.incident_id == incident.incident_id))).scalar_one_or_none()
+    prior_turns = sessionrow.messages if sessionrow else []
+    try:
+        if diagnosis_llm.configured:
+            reply = await diagnosis_llm.reply(context, req.message, context.get("fix"), prior_turns)
+        else:
+            reply = await debug_agent.multi_turn_reply(context, req.message)
+    except (httpx.HTTPError, ValueError, KeyError, IndexError) as exc:
+        logger.exception("LLM follow-up failed; using local fallback")
+        reply = await debug_agent.multi_turn_reply(context, req.message)
+    if not sessionrow:
+        sessionrow = AgentSessionModel(incident_id=incident.incident_id, messages=[])
+        session.add(sessionrow)
+    sessionrow.messages = (sessionrow.messages or []) + [{"user": req.message, "agent": reply}]
+    await session.commit()
+    return FollowUpResponse(incident_id=incident_id, session_id=str(sessionrow.session_id), reply=reply,
+                            suggested_fix=_fix(fixrow) if fixrow else None)
 
-@router.get("/incidents", response_model=List[IncidentSummary])
-async def list_incidents(
-    runtime: Optional[str] = Query(None),
-    limit: int = Query(50, ge=1, le=100)
-):
-    """Paginated incident and fix feed for the web dashboard."""
-    results = []
-    for inc in list(incidents_db.values())[-limit:]:
-        env = inc.get("environment", {})
-        if runtime and env.get("runtime_name", "").lower() != runtime.lower():
-            continue
-            
-        fix_id = inc.get("fix_id")
-        fix_info = fixes_db.get(fix_id, {})
-        
-        results.append(IncidentSummary(
-            incident_id=inc["incident_id"],
-            command=inc["command"],
-            exit_code=inc["exit_code"],
-            error_type=inc["error_type"],
-            os_name=env.get("os_name", "Linux"),
-            runtime_name=env.get("runtime_name", "Unknown"),
-            runtime_version=env.get("runtime_version", "1.0"),
-            created_at=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(inc.get("created_at", time.time()))),
-            fix_count=1 if fix_id else 0,
-            latest_fix=inc.get("fix"),
-            upvotes=fix_info.get("upvotes", 0),
-            is_verified=fix_info.get("is_verified", False)
-        ))
-    return results
 
 @router.post("/fixes/{fix_id}/upvote", response_model=UpvoteResponse)
-async def upvote_fix(fix_id: str):
-    """Mark a fix as verified and increment its ranking upvotes."""
-    if fix_id not in fixes_db:
-        # Check if it was an incident_id reference
-        found_fix = None
-        for f in fixes_db.values():
-            if f.get("incident_id") == fix_id:
-                found_fix = f
-                break
-        if not found_fix:
-            raise HTTPException(status_code=404, detail="Fix not found")
-        fix_record = found_fix
-    else:
-        fix_record = fixes_db[fix_id]
+async def upvote_fix(fix_id: str, session: AsyncSession = Depends(get_session)):
+    try:
+        key = uuid.UUID(fix_id)
+        fixrow = (await session.execute(select(ResolvedFixModel).where(ResolvedFixModel.fix_id == key))).scalar_one_or_none()
+        if fixrow is None:
+            incident = (await session.execute(select(IncidentModel).where(IncidentModel.incident_id == key))).scalar_one_or_none()
+            if incident:
+                fixrow = (await session.execute(select(ResolvedFixModel).where(ResolvedFixModel.fix_id == incident.latest_fix_id))).scalar_one_or_none()
+    except ValueError:
+        fixrow = None
+    if not fixrow:
+        raise HTTPException(status_code=404, detail="Fix not found")
+    fixrow.upvotes = (fixrow.upvotes or 0) + 1
+    fixrow.is_verified = True
+    await session.commit()
+    incident = (await session.execute(select(IncidentModel).where(
+        IncidentModel.incident_id == fixrow.incident_id))).scalar_one_or_none()
+    env = None
+    if incident and incident.env_id:
+        env = (await session.execute(select(EnvironmentModel).where(
+            EnvironmentModel.env_id == incident.env_id))).scalar_one_or_none()
+    if incident and env and incident.trace_embedding:
+        await semantic_cache.store_fix(env.runtime_name, str(incident.incident_id),
+                                       incident.trace_embedding, _fix(fixrow), verified=True,
+                                       embedding_model=(incident.diagnosis_metadata or {}).get("embedding_model", "hashing-v1"))
+    return UpvoteResponse(fix_id=str(fixrow.fix_id), upvotes=fixrow.upvotes, is_verified=True,
+                          message="Fix marked verified. Thanks for confirming it worked.")
 
-    fix_record["upvotes"] = fix_record.get("upvotes", 0) + 1
-    fix_record["is_verified"] = True
 
-    # Also update incident record
-    inc_id = fix_record.get("incident_id")
-    if inc_id in incidents_db:
-        incidents_db[inc_id]["upvotes"] = fix_record["upvotes"]
-        incidents_db[inc_id]["is_verified"] = True
-
-    return UpvoteResponse(
-        fix_id=fix_record.get("fix_id", fix_id),
-        upvotes=fix_record["upvotes"],
-        is_verified=True,
-        message="Fix successfully verified and upvoted! Future hybrid rankings will prioritize this solution."
-    )
+@router.get("/health", response_model=HealthResponse)
+async def health(session: AsyncSession = Depends(get_session)):
+    await session.execute(select(1))
+    return HealthResponse(status="healthy", service="DebugMemory API", database="connected",
+                          semantic_cache="redis" if semantic_cache.redis else "in-memory",
+                          hybrid_retrieval="PostgreSQL-backed")

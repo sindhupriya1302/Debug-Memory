@@ -3,8 +3,13 @@ import os
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from app.db import engine
+from app.models.db_models import Base
+from app.core.config import settings
+from sqlalchemy import event
+from pgvector.asyncpg import register_vector
 from app.api.v1.routes import router as api_v1_router
-from app.api.v1.routes import semantic_cache
+from app.api.v1.routes import semantic_cache, diagnosis_llm
 
 logger = logging.getLogger(__name__)
 try:
@@ -23,7 +28,7 @@ app = FastAPI(
 # Enable CORS for local Vite dashboard & CLI clients
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=[origin.strip() for origin in settings.API_CORS_ORIGINS.split(",") if origin.strip()],
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -32,10 +37,39 @@ app.add_middleware(
 app.include_router(api_v1_router)
 
 
+@event.listens_for(engine.sync_engine, "connect")
+def register_pgvector(dbapi_connection, connection_record):
+    if engine.url.get_backend_name() == "postgresql":
+        dbapi_connection.run_async(register_vector)
+
+
 @app.on_event("startup")
 async def connect_redis():
     """Use Redis when configured and reachable; otherwise keep the in-memory cache."""
     global redis_client
+    if settings.AUTO_CREATE_TABLES:
+        async with engine.begin() as conn:
+            if engine.url.get_backend_name() == "postgresql":
+                await conn.exec_driver_sql("CREATE EXTENSION IF NOT EXISTS vector")
+            await conn.run_sync(Base.metadata.create_all)
+            if engine.url.get_backend_name() == "postgresql":
+                await conn.exec_driver_sql("ALTER TABLE incidents ADD COLUMN IF NOT EXISTS source VARCHAR(50) NOT NULL DEFAULT 'agent'")
+                await conn.exec_driver_sql("ALTER TABLE incidents ADD COLUMN IF NOT EXISTS latest_fix_id UUID")
+                await conn.exec_driver_sql("ALTER TABLE incidents ADD COLUMN IF NOT EXISTS diagnosis_metadata JSONB NOT NULL DEFAULT '{}'::jsonb")
+                await conn.exec_driver_sql("CREATE INDEX IF NOT EXISTS idx_incidents_latest_fix_id ON incidents (latest_fix_id)")
+            else:
+                def add_sqlite_columns(sync_conn):
+                    from sqlalchemy import inspect
+                    columns = {column["name"] for column in inspect(sync_conn).get_columns("incidents")}
+                    additions = {
+                        "source": "VARCHAR(50) NOT NULL DEFAULT 'agent'",
+                        "latest_fix_id": "CHAR(32)",
+                        "diagnosis_metadata": "JSON NOT NULL DEFAULT '{}'",
+                    }
+                    for column, definition in additions.items():
+                        if column not in columns:
+                            sync_conn.exec_driver_sql(f"ALTER TABLE incidents ADD COLUMN {column} {definition}")
+                await conn.run_sync(add_sqlite_columns)
     if Redis is None:
         logger.warning("Redis client is not installed; using in-memory semantic cache")
         return
@@ -62,16 +96,27 @@ async def close_redis():
         await redis_client.aclose()
         redis_client = None
         semantic_cache.redis = None
+    await engine.dispose()
 
 
 @app.get("/health")
 async def health_check():
-    return {
-        "status": "healthy",
-        "service": "DebugMemory Backend",
-        "semantic_cache": "redis" if redis_client is not None else "in-memory",
-        "hybrid_retrieval": "in-memory (PostgreSQL integration pending)"
-    }
+    from sqlalchemy import text
+    from app.db import SessionLocal
+    try:
+        async with SessionLocal() as session:
+            await session.execute(text("SELECT 1"))
+        database = "connected"
+        status = "healthy"
+    except Exception as exc:
+        logger.warning("Database health check failed: %s", exc)
+        database = "unavailable"
+        status = "degraded"
+    return {"status": status, "service": "DebugMemory API", "database": database,
+            "semantic_cache": "redis" if redis_client is not None else "in-memory",
+            "hybrid_retrieval": "database-backed",
+            "llm": "configured" if diagnosis_llm.configured else "fallback",
+            "llm_provider": settings.LLM_PROVIDER}
 
 if __name__ == "__main__":
     import uvicorn
