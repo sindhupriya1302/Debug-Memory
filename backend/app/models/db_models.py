@@ -30,7 +30,7 @@ class IncidentModel(Base):
     raw_stack_trace = Column(Text, nullable=False)
     normalized_trace = Column(Text, nullable=False)
     git_context = Column(JSON().with_variant(JSONB, "postgresql"), default=dict)
-    trace_embedding = Column(JSON().with_variant(Vector(1536), "postgresql"), nullable=True)
+    trace_embedding = Column(Vector(1536).with_variant(JSON(), "sqlite"), nullable=True)
     source = Column(String(50), default="agent")
     latest_fix_id = Column(UUID(as_uuid=True), nullable=True)
     diagnosis_metadata = Column(JSON().with_variant(JSONB, "postgresql"), nullable=False, default=dict)

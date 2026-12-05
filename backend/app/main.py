@@ -6,8 +6,6 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.db import engine
 from app.models.db_models import Base
 from app.core.config import settings
-from sqlalchemy import event
-from pgvector.asyncpg import register_vector
 from app.api.v1.routes import router as api_v1_router
 from app.api.v1.routes import semantic_cache, diagnosis_llm
 
@@ -35,12 +33,6 @@ app.add_middleware(
 )
 
 app.include_router(api_v1_router)
-
-
-@event.listens_for(engine.sync_engine, "connect")
-def register_pgvector(dbapi_connection, connection_record):
-    if engine.url.get_backend_name() == "postgresql":
-        dbapi_connection.run_async(register_vector)
 
 
 @app.on_event("startup")
